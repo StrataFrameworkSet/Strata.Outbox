@@ -50,6 +50,7 @@ class ChangeEventToOutboxEventMapperTest
         assertNull(actual.getVersion());
         assertFalse(actual.getCreated().isBefore(before));
         assertFalse(actual.getLastModified().isBefore(before));
+        assertNull(actual.getExpires());
     }
 
     @Test
@@ -72,6 +73,24 @@ class ChangeEventToOutboxEventMapperTest
 
     @Test
     public void
+    testMapWithExpires()
+    {
+        OutboxEvent actual =
+            subject.map(
+                createEvent(
+                    "\"PENDING\"",
+                    "null",
+                    "\"2026-11-24T05:00:00Z\"",
+                    "null",
+                    "\"2026-11-24T05:05:00Z\""));
+
+        assertEquals(Instant.parse("2026-11-24T05:05:00Z"),actual.getExpires());
+        assertTrue(actual.isExpiredAt(Instant.parse("2026-11-24T05:05:00Z")));
+        assertFalse(actual.isExpiredAt(Instant.parse("2026-11-24T05:04:59Z")));
+    }
+
+    @Test
+    public void
     testMapWithEmptyStatus()
     {
         OutboxEvent actual =
@@ -83,6 +102,17 @@ class ChangeEventToOutboxEventMapperTest
     private ChangeEvent<String,String>
     createEvent(String status,String version,String created,String lastModified)
     {
+        return createEvent(status,version,created,lastModified,"null");
+    }
+
+    private ChangeEvent<String,String>
+    createEvent(
+        String status,
+        String version,
+        String created,
+        String lastModified,
+        String expires)
+    {
         String value =
             "{\"payload\":{\"before\":null,\"after\":{" +
                 "\"id\":\"" + ID + "\"," +
@@ -93,6 +123,7 @@ class ChangeEventToOutboxEventMapperTest
                 "\"sourcetype\":\"IEmailMessage\"," +
                 "\"created\":" + created + "," +
                 "\"lastmodified\":" + lastModified + "," +
+                "\"expires\":" + expires + "," +
                 "\"status\":" + status + "," +
                 "\"version\":" + version +
             "}}}";

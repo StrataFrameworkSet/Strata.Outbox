@@ -12,6 +12,8 @@ import strata.outbox.core.repository.OutboxEvent;
 import strata.outbox.core.shared.MappingException;
 import strata.outbox.server.domain.IOutboxEventRouter;
 
+import java.time.Instant;
+
 public
 class RoutedChangeEventProcessor
     implements IChangeEventProcessor
@@ -73,6 +75,18 @@ class RoutedChangeEventProcessor
                     "Aborting outbox event {} after exceeding max attempts {}",
                     outboxEvent.getId(),
                     outboxEvent.getAttempt());
+                return;
+            }
+
+            if (outboxEvent.isExpiredAt(Instant.now()))
+            {
+                logger.info(
+                    "Deleting expired outbox event {} of type {}",
+                    outboxEvent.getId(),
+                    outboxEvent.getEventType());
+                repository
+                    .findById(outboxEvent.getId())
+                    .ifPresent(repository::delete);
                 return;
             }
 

@@ -48,6 +48,7 @@ class ChangeEventToOutboxEventMapper
             Optional<String> status = after.map(a -> a.path("status")).filter(this::hasValue).map(JsonNode::asText);
             Optional<String> created = after.map(a -> a.path("created")).filter(this::hasValue).map(JsonNode::asText);
             Optional<String> lastModified = after.map(a -> a.path("lastmodified")).filter(this::hasValue).map(JsonNode::asText);
+            Optional<String> expires = after.map(a -> a.path("expires")).filter(this::hasValue).map(JsonNode::asText);
 
             root.orElseThrow(
                 () -> new NoSuchElementException("root node not found"));
@@ -83,6 +84,7 @@ class ChangeEventToOutboxEventMapper
             version.ifPresent(outboxEvent::setVersion);
             created.map(Instant::parse).ifPresent(outboxEvent::setCreated);
             lastModified.map(Instant::parse).ifPresent(outboxEvent::setLastModified);
+            expires.map(Instant::parse).ifPresent(outboxEvent::setExpires);
 
             return outboxEvent;
         }
