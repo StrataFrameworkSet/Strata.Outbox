@@ -1,5 +1,5 @@
 //////////////////////////////////////////////////////////////////////////////
-// PlatformConfiguration.java
+// PollingPlatformConfiguration.java
 //////////////////////////////////////////////////////////////////////////////
 
 package strata.outbox.server.platform;
@@ -8,13 +8,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
-import strata.foundation.core.inject.IInjector;
-import strata.foundation.spring.inject.OperationScoped;
 import strata.foundation.spring.inject.SingletonScoped;
 import strata.outbox.core.repository.IOutboxEventRepository;
 import strata.outbox.server.application.IOutboxWorker;
 import strata.outbox.server.domain.IOutboxEventProcessor;
 import strata.outbox.server.domain.IOutboxEventRouter;
+import strata.outbox.server.domain.OutboxLanes;
 
 @Configuration
 @EnableTransactionManagement
@@ -26,13 +25,23 @@ class PollingPlatformConfiguration
     @Bean
     @SingletonScoped
     public IOutboxWorker
-    outboxWorker(IInjector injector,IOutboxEventRouter router)
+    outboxWorker(
+        OutboxLanes           lanes,
+        IOutboxEventProcessor processor,
+        IOutboxEventRouter    router)
     {
-        return new PollingOutboxWorker(injector,router);
+        return
+            new CompositeOutboxWorker(
+                router,
+                lanes
+                    .getLanes()
+                    .stream()
+                    .map(lane -> (IOutboxWorker)new PollingOutboxWorker(lane,processor,router))
+                    .toList());
     }
 
     @Bean
-    @OperationScoped
+    @SingletonScoped
     public IOutboxEventProcessor
     processor(IOutboxEventRepository repository,IOutboxEventRouter router)
     {

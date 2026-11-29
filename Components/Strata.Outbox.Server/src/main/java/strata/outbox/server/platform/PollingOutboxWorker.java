@@ -4,92 +4,99 @@
 
 package strata.outbox.server.platform;
 
-import jakarta.inject.Inject;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import strata.foundation.core.inject.IInjector;
-import strata.foundation.core.inject.Operation;
 import strata.outbox.core.repository.OutboxEvent;
 import strata.outbox.server.application.IOutboxWorker;
 import strata.outbox.server.domain.IOutboxEventProcessor;
 import strata.outbox.server.domain.IOutboxEventRouter;
+import strata.outbox.server.domain.OutboxLane;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public
 class PollingOutboxWorker
     implements IOutboxWorker
 {
-    private final IInjector                     injector;
-    private final IOutboxEventRouter             router;
-    private volatile ScheduledExecutorService scheduler;
-    private final AtomicBoolean                  working;
-    private final Logger                         logger;
-    private static final long                    POLL_INTERVAL_MS = 1000;
+    private final OutboxLane                lane;
+    private final IOutboxEventProcessor     processor;
+    private final IOutboxEventRouter        router;
+    private final AtomicBoolean             working;
+    private final Logger                    logger;
+    private volatile ScheduledExecutorService poller;
+    private volatile ExecutorService        routers;
 
-    @Inject
+    private static final long               STOP_TIMEOUT_SECONDS = 30;
+    private static final int                UNKNOWN = -1;
+
     public
-    PollingOutboxWorker(IInjector injector,IOutboxEventRouter router)
+    PollingOutboxWorker(
+        OutboxLane            lane,
+        IOutboxEventProcessor processor,
+        IOutboxEventRouter    router)
     {
-        this.injector = injector;
-        this.router = router;
-        this.scheduler = null;
-        this.working = new AtomicBoolean(false);
-        this.logger = LogManager.getLogger(getClass());
+        this.lane      = lane;
+        this.processor = processor;
+        this.router    = router;
+        this.working   = new AtomicBoolean(false);
+        this.logger    = LogManager.getLogger(getClass());
+        this.poller    = null;
+        this.routers   = null;
+    }
+
+    public OutboxLane
+    getLane()
+    {
+        return lane;
     }
 
     @Override
-    public void
+    public synchronized void
     start()
     {
-        if (working.compareAndSet(false, true))
+        if (working.compareAndSet(false,true))
         {
-            logger.info("Starting polling outbox worker");
-
-            try
-            {
-                router.open();
-            }
-            catch (Exception e)
-            {
-                logger.error("Error opening router", e);
-                working.set(false);
-                return;
-            }
-
-            scheduler = Executors.newSingleThreadScheduledExecutor();
-            scheduler.scheduleWithFixedDelay(
-                this::poll,
+            logger.info("Starting polling outbox worker for {}",lane);
+            routers =
+                Executors.newFixedThreadPool(
+                    lane.getThreads(),
+                    createThreadFactory("outbox-" + lane.getName() + "-router-",true));
+            poller =
+                Executors.newSingleThreadScheduledExecutor(
+                    createThreadFactory("outbox-" + lane.getName() + "-poller",false));
+            poller.scheduleWithFixedDelay(
+                this::pollSafely,
                 0,
-                POLL_INTERVAL_MS,
+                lane.getPollInterval().toMillis(),
                 TimeUnit.MILLISECONDS);
         }
     }
 
     @Override
-    public void
+    public synchronized void
     stop()
     {
-        if (working.compareAndSet(true, false))
+        if (working.compareAndSet(true,false))
         {
-            logger.info("Stopping polling outbox worker");
-            scheduler.shutdown();
-
-            try
-            {
-                scheduler.awaitTermination(30, TimeUnit.SECONDS);
-                router.close();
-            }
-            catch (Exception e)
-            {
-                logger.error("Error stopping worker", e);
-            }
+            logger.info("Stopping polling outbox worker for lane {}",lane.getName());
+            shutdown(poller);
+            shutdown(routers);
+            poller  = null;
+            routers = null;
         }
     }
 
@@ -100,81 +107,240 @@ class PollingOutboxWorker
         return working.get();
     }
 
-    private void
+    protected void
     poll()
     {
-        List<OutboxEvent> pending = getPending();
-        List<OutboxEvent> working = getWorking(pending);
+        List<OutboxEvent> live = checkOutLive(getPending());
 
-        processWorking(working);
+        if (live.isEmpty())
+            return;
+
+        List<List<OutboxEvent>> groups  = groupBySourceId(live);
+        List<Future<Integer>>   futures = new ArrayList<>();
+
+        for (List<OutboxEvent> group : groups)
+            futures.add(submit(group));
+
+        for (int i = 0;i < groups.size();i++)
+            record(groups.get(i),await(futures.get(i)));
+    }
+
+    protected int
+    routeGroup(List<OutboxEvent> group)
+    {
+        for (int i = 0;i < group.size();i++)
+        {
+            OutboxEvent event = group.get(i);
+
+            try
+            {
+                router.route(event);
+            }
+            catch (Exception e)
+            {
+                logger.error(
+                    "Error routing outbox event {} of type {}",
+                    event.getId(),
+                    event.getEventType(),
+                    e);
+                return i;
+            }
+        }
+
+        return group.size();
+    }
+
+    private void
+    pollSafely()
+    {
+        try
+        {
+            poll();
+        }
+        catch (Exception e)
+        {
+            logger.error("Error polling outbox lane {}",lane.getName(),e);
+        }
     }
 
     private List<OutboxEvent>
     getPending()
     {
-        try (Operation operation = new Operation(injector))
+        try
         {
-            IOutboxEventProcessor processor =
-                operation.getInstance(IOutboxEventProcessor.class);
-
-            return processor.getPending();
+            return processor.getPending(lane);
         }
         catch (Exception e)
         {
-            logger.error("Error polling outbox events", e);
-            return new ArrayList<>();
+            logger.error("Error reading pending outbox events for lane {}",lane.getName(),e);
+            return List.of();
         }
     }
 
     private List<OutboxEvent>
-    getWorking(List<OutboxEvent> pending)
+    checkOutLive(List<OutboxEvent> pending)
     {
-        return
-            pending
-                .stream()
-                .map(this::checkOut)
-                .filter(Optional::isPresent)
-                .map(Optional::get)
-                .toList();
+        List<OutboxEvent> live = new ArrayList<>();
+        Instant           now  = Instant.now();
+
+        for (OutboxEvent event : pending)
+            checkOut(event)
+                .ifPresent(
+                    working ->
+                    {
+                        if (working.isExpiredAt(now))
+                            expire(working);
+                        else
+                            live.add(working);
+                    });
+
+        return live;
     }
 
     private Optional<OutboxEvent>
     checkOut(OutboxEvent event)
     {
-        try (Operation operation = new Operation(injector))
+        try
         {
-            IOutboxEventProcessor processor =
-                operation.getInstance(IOutboxEventProcessor.class);
-
             return Optional.ofNullable(processor.checkOut(event));
         }
         catch (Exception e)
         {
-            logger.error("Error checking out outbox event", e);
+            logger.error("Error checking out outbox event {}",event.getId(),e);
             return Optional.empty();
         }
     }
 
-    private void
-    processWorking(List<OutboxEvent> working)
+    private List<List<OutboxEvent>>
+    groupBySourceId(List<OutboxEvent> events)
     {
-        working.forEach(this::processOne);
+        Map<String,List<OutboxEvent>> groups = new LinkedHashMap<>();
+
+        for (OutboxEvent event : events)
+            groups
+                .computeIfAbsent(getGroupKey(event),key -> new ArrayList<>())
+                .add(event);
+
+        return new ArrayList<>(groups.values());
     }
 
-    private void
-    processOne(OutboxEvent event)
+    private String
+    getGroupKey(OutboxEvent event)
     {
-        try (Operation operation = new Operation(injector))
-        {
-            IOutboxEventProcessor processor =
-                operation.getInstance(IOutboxEventProcessor.class);
+        return
+            event.getSourceId() != null
+                ? "source:" + event.getSourceId()
+                : "event:" + event.getId();
+    }
 
-            processor.processEvent(event);
+    private Future<Integer>
+    submit(List<OutboxEvent> group)
+    {
+        try
+        {
+            return routers.submit(() -> routeGroup(group));
         }
         catch (Exception e)
         {
-            logger.error("Error processing outbox event {}", event.getId(), e);
+            logger.error("Error submitting outbox events for lane {}",lane.getName(),e);
+            return null;
         }
+    }
+
+    private int
+    await(Future<Integer> future)
+    {
+        if (future == null)
+            return UNKNOWN;
+
+        try
+        {
+            return future.get();
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            return UNKNOWN;
+        }
+        catch (ExecutionException e)
+        {
+            logger.error("Error routing outbox events for lane {}",lane.getName(),e.getCause());
+            return UNKNOWN;
+        }
+    }
+
+    private void
+    record(List<OutboxEvent> group,int routed)
+    {
+        for (int i = 0;i < group.size();i++)
+        {
+            OutboxEvent event = group.get(i);
+
+            try
+            {
+                if (routed == UNKNOWN || i > routed)
+                    processor.release(event);
+                else if (i < routed)
+                    processor.complete(event);
+                else
+                    processor.fail(event);
+            }
+            catch (Exception e)
+            {
+                logger.error("Error recording outcome of outbox event {}",event.getId(),e);
+            }
+        }
+    }
+
+    private void
+    expire(OutboxEvent event)
+    {
+        try
+        {
+            processor.expire(event);
+        }
+        catch (Exception e)
+        {
+            logger.error("Error deleting expired outbox event {}",event.getId(),e);
+        }
+    }
+
+    private void
+    shutdown(ExecutorService executor)
+    {
+        if (executor == null)
+            return;
+
+        executor.shutdown();
+
+        try
+        {
+            if (!executor.awaitTermination(STOP_TIMEOUT_SECONDS,TimeUnit.SECONDS))
+                executor.shutdownNow();
+        }
+        catch (InterruptedException e)
+        {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private ThreadFactory
+    createThreadFactory(String prefix,boolean numbered)
+    {
+        AtomicInteger counter = new AtomicInteger(0);
+
+        return
+            runnable ->
+            {
+                Thread thread =
+                    new Thread(
+                        runnable,
+                        numbered ? prefix + counter.incrementAndGet() : prefix);
+
+                thread.setDaemon(true);
+                return thread;
+            };
     }
 }
 

@@ -18,6 +18,7 @@ import strata.outbox.core.receiver.TextMessageOutboxEventReceiver;
 import strata.outbox.server.application.ApplicationConfiguration;
 import strata.outbox.server.application.IOutboxWorker;
 import strata.outbox.server.domain.DomainConfiguration;
+import strata.outbox.server.domain.OutboxLanes;
 import strata.outbox.server.platform.PollingPlatformConfiguration;
 import strata.server.core.inject.SecureEmailConfigurationProvider;
 import strata.server.core.inject.SecureTextingConfigurationProvider;
@@ -61,6 +62,14 @@ class StrataPollingOutboxServerConfiguration
                         new TeleSignMessageSender(
                             new SecureTextingConfigurationProvider(
                                 configuration))));
+    }
+
+    @Bean
+    @SingletonScoped
+    public OutboxLanes
+    outboxLanes(IConfiguration configuration)
+    {
+        return OutboxLanes.createDefault(configuration);
     }
 
     @Bean
