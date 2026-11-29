@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<entity-mappings>
+<entity-mappings
     xmlns="https://jakarta.ee/xml/ns/persistence/orm"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     version="3.1"
@@ -7,7 +7,9 @@
     <description>OutboxAction object relational entity mappings</description>
 
     <entity class="strata.outbox.core.repository.OutboxEvent" access="PROPERTY">
-        <table name="OutboxEvent"/>
+        <table name="OutboxEvent">
+            <index name="idx_outboxevent_status_eventtype_created" column-list="status,eventType,created"/>
+        </table>
         <attributes>
             <id name="id">
                 <column name="id"/>
@@ -40,6 +42,9 @@
             </basic>
             <basic name="lastModified">
                 <column name="lastModified"/>
+            </basic>
+            <basic name="expires">
+                <column name="expires" nullable="true"/>
             </basic>
         </attributes>
     </entity>

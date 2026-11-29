@@ -22,6 +22,7 @@ class OutboxEvent
     private OutboxEventStatus status;
     private Instant           created;
     private Instant           lastModified;
+    private Instant           expires;
 
     public
     OutboxEvent()
@@ -38,6 +39,7 @@ class OutboxEvent
         this.status = OutboxEventStatus.PENDING;
         this.created = now;
         this.lastModified = now;
+        this.expires = null;
     }
 
     public OutboxEvent
@@ -110,6 +112,13 @@ class OutboxEvent
         return this;
     }
 
+    public OutboxEvent
+    setExpires(Instant expires)
+    {
+        this.expires = expires;
+        return this;
+    }
+
     public UUID
     getId()
     {
@@ -165,6 +174,18 @@ class OutboxEvent
     getLastModified()
     {
         return lastModified;
+    }
+
+    public Instant
+    getExpires()
+    {
+        return expires;
+    }
+
+    public boolean
+    isExpiredAt(Instant now)
+    {
+        return expires != null && !expires.isAfter(now);
     }
 
     public OutboxEvent
