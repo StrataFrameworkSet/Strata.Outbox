@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -117,6 +118,48 @@ class PollingOutboxWorkerTest
 
         blocker.countDown();
         verify(processor,timeout(TIMEOUT_MS)).complete(slow);
+    }
+
+    @Test
+    public void
+    testLanesNeverUseTheProcessorConcurrently()
+    {
+        OutboxLane        notification = createLane("notification",OutboxLaneMode.INCLUDE,2);
+        OutboxLane        other        = createLane("default",OutboxLaneMode.EXCLUDE,2);
+        List<OutboxEvent> emails       = new ArrayList<>();
+        List<OutboxEvent> events       = new ArrayList<>();
+        AtomicInteger     active       = new AtomicInteger();
+        AtomicInteger     maximum      = new AtomicInteger();
+
+        for (int i = 0;i < 5;i++)
+        {
+            emails.add(createEvent("e" + i,"IEmailMessage"));
+            events.add(createEvent("s" + i,"SessionEvent"));
+        }
+
+        when(processor.getPending(notification)).thenReturn(emails,List.of());
+        when(processor.getPending(other)).thenReturn(events,List.of());
+        when(processor.checkOut(any(OutboxEvent.class)))
+            .thenAnswer(
+                invocation ->
+                {
+                    occupy(active,maximum);
+                    return invocation.getArgument(0);
+                });
+        doAnswer(
+            invocation ->
+            {
+                occupy(active,maximum);
+                return null;
+            })
+            .when(processor)
+            .complete(any(OutboxEvent.class));
+
+        createWorker(notification).start();
+        createWorker(other).start();
+
+        verify(processor,timeout(TIMEOUT_MS).times(10)).complete(any(OutboxEvent.class));
+        assertEquals(1,maximum.get());
     }
 
     @Test
@@ -340,6 +383,15 @@ class PollingOutboxWorkerTest
                 threads.add(Thread.currentThread().getName());
                 return null;
             };
+    }
+
+    private void
+    occupy(AtomicInteger active,AtomicInteger maximum)
+        throws InterruptedException
+    {
+        maximum.accumulateAndGet(active.incrementAndGet(),Math::max);
+        Thread.sleep(20);
+        active.decrementAndGet();
     }
 
     private void

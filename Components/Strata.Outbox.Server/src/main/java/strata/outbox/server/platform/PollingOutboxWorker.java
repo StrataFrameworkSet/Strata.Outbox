@@ -168,7 +168,10 @@ class PollingOutboxWorker
     {
         try
         {
-            return processor.getPending(lane);
+            synchronized (processor)
+            {
+                return processor.getPending(lane);
+            }
         }
         catch (Exception e)
         {
@@ -202,7 +205,10 @@ class PollingOutboxWorker
     {
         try
         {
-            return Optional.ofNullable(processor.checkOut(event));
+            synchronized (processor)
+            {
+                return Optional.ofNullable(processor.checkOut(event));
+            }
         }
         catch (Exception e)
         {
@@ -278,12 +284,15 @@ class PollingOutboxWorker
 
             try
             {
-                if (routed == UNKNOWN || i > routed)
-                    processor.release(event);
-                else if (i < routed)
-                    processor.complete(event);
-                else
-                    processor.fail(event);
+                synchronized (processor)
+                {
+                    if (routed == UNKNOWN || i > routed)
+                        processor.release(event);
+                    else if (i < routed)
+                        processor.complete(event);
+                    else
+                        processor.fail(event);
+                }
             }
             catch (Exception e)
             {
@@ -297,7 +306,10 @@ class PollingOutboxWorker
     {
         try
         {
-            processor.expire(event);
+            synchronized (processor)
+            {
+                processor.expire(event);
+            }
         }
         catch (Exception e)
         {
