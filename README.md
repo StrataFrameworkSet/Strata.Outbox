@@ -100,9 +100,13 @@ Server-side components providing outbox event publishing infrastructure and Chan
 - `strata.outbox.server.domain` - Domain layer abstractions for event routing
   - IOutboxEventRouter interface for routing outbox events to appropriate handlers
   - OutboxEventRouter implementation with receiver mapping and dispatch logic
+  - IOutboxEventProcessor for polling-mode reads and outcomes (checkOut, complete, fail, release, expire)
+  - OutboxLane, OutboxLaneMode and OutboxLanes for polling-mode lanes
   - DomainConfiguration for domain-specific dependency injection
 - `strata.outbox.server.platform` - Platform layer for CDC integration and infrastructure
   - DebeziumOutboxWorker for Change Data Capture event processing
+  - PollingOutboxWorker (one lane) and CompositeOutboxWorker (all lanes) for polling mode
+  - OutboxEventProcessor, the transactional polling-mode processor
   - IChangeEventProcessor and RoutedChangeEventProcessor for CDC event handling
   - IChangeEventConsumer and DebeziumChangeConsumer for consuming database changes
   - IChangeEventToOutboxEventMapper and ChangeEventToOutboxEventMapper for event transformation
@@ -567,6 +571,82 @@ sms:
     customer-id: ${TELESIGN_CUSTOMER_ID}
     api-key: ${TELESIGN_API_KEY}
     message-type: "ARN"
+```
+
+### 4. Polling Mode: Lanes, Concurrency and Expiry
+
+`StrataPollingOutboxServerConfiguration` polls the `OutboxEvent` table instead of reading the
+replication stream. It needs no `IInjector` bean, no `operation` scope and no transactional
+wrapper of its own: `OutboxEventProcessor` is a singleton whose public methods each run in a
+Spring transaction (`JpaUnitOfWorkManager`).
+
+#### Lanes
+
+Every event type belongs to exactly one lane, and each lane has its own poller thread, routing
+pool, batch size and poll interval, so a slow or unreachable receiver in one lane cannot delay
+another. The `OutboxLanes` bean declares two lanes by default:
+
+| Lane | Event types | threads | batch-size | poll-interval-ms |
+|---|---|---|---|---|
+| `notification` | `IEmailMessage`, `ITextMessage` (INCLUDE) | 2 | 50 | 500 |
+| `default` | every other type (EXCLUDE the notification types) | 4 | 100 | 1000 |
+
+Override the settings per lane in the application configuration:
+
+```properties
+strata.outbox.lanes.notification.threads=2
+strata.outbox.lanes.notification.batch-size=50
+strata.outbox.lanes.notification.poll-interval-ms=500
+strata.outbox.lanes.default.threads=4
+strata.outbox.lanes.default.batch-size=100
+strata.outbox.lanes.default.poll-interval-ms=1000
+```
+
+A host that extends `StrataPollingOutboxServerConfiguration` can override the `outboxLanes`
+bean to define other lanes (`new OutboxLanes(List.of(new OutboxLane(...), ...))`); make sure
+every event type falls into exactly one of them.
+
+Each poll of a lane:
+
+1. reads at most `batch-size` PENDING rows of the lane's types in `created` order
+   (`IOutboxEventRepository.findPending`, limited in the query) and checks each out (`WORKING`);
+2. deletes, without routing, any event whose `expires` has passed (INFO log with id and type);
+3. groups the rest by `sourceId` and routes each group on the lane's pool, so different
+   `sourceId`s are routed concurrently while one `sourceId` keeps its order. A group stops at
+   its first failure; its later events are released (back to PENDING, no attempt counted);
+4. records each outcome on the poller thread, each in its own transaction: routed events are
+   deleted, the failed one goes back to PENDING with its attempt counted (FAILED after
+   `OutboxEventProcessor.MAX_ATTEMPTS`, 5), skipped ones are released.
+
+All database work for a lane stays on its poller thread, because the `JpaUnitOfWork` is a shared
+singleton; only routing runs on pool threads. `CompositeOutboxWorker` is the `outboxWorker` bean,
+so the start, stop and query endpoints control all lanes together; it opens and closes the router
+once.
+
+#### Expiring notifications
+
+`OutboxEventEmailMessageSender` and `OutboxEventTextMessageSender` accept a time to live. The
+event then expires at `created + timeToLive`; without one `expires` stays null and the event
+never expires. An expired event is deleted instead of sent, in polling mode and in change-capture
+mode alike.
+
+```java
+@Bean
+public IEmailMessageSender
+loginCodeEmailSender(IOutboxEventRepository repository)
+{
+    return new OutboxEventEmailMessageSender(repository,Duration.ofMinutes(5));
+}
+```
+
+#### Schema changes
+
+`OutboxEvent` has a nullable `expires` column and an index on `(status, eventType, created)`.
+Environments that run with `ddl-auto=validate` need them before rollout:
+
+```sql
+ALTER TABLE outboxevent ADD COLUMN expires TIMESTAMP(6) WITH TIME ZONE;
+CREATE INDEX idx_outboxevent_status_eventtype_created ON outboxevent (status, eventtype, created);
 ```
 
 ## Integration with Strata Framework
