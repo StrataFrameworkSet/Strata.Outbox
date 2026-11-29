@@ -8,6 +8,8 @@ import strata.outbox.core.repository.IOutboxEventRepository;
 import strata.server.core.notification.IEmailMessage;
 import strata.server.core.notification.IEmailMessageSender;
 
+import java.time.Duration;
+
 public
 class OutboxEventEmailMessageSender
     extends AbstractOutboxEventSender<IEmailMessage>
@@ -23,6 +25,18 @@ class OutboxEventEmailMessageSender
     OutboxEventEmailMessageSender(IOutboxEventRepository r)
     {
         super(new EmailMessageToOutboxEventMapper(),r);
+    }
+
+    public
+    OutboxEventEmailMessageSender(IOutboxEventRepository r,boolean auto,Duration timeToLive)
+    {
+        super(new EmailMessageToOutboxEventMapper(timeToLive),r,auto);
+    }
+
+    public
+    OutboxEventEmailMessageSender(IOutboxEventRepository r,Duration timeToLive)
+    {
+        super(new EmailMessageToOutboxEventMapper(timeToLive),r);
     }
 
     @Override

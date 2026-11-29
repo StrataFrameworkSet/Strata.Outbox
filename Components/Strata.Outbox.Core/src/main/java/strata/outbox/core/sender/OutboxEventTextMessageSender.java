@@ -8,6 +8,8 @@ import strata.outbox.core.repository.IOutboxEventRepository;
 import strata.server.core.notification.ITextMessage;
 import strata.server.core.notification.ITextMessageSender;
 
+import java.time.Duration;
+
 public
 class OutboxEventTextMessageSender
     extends AbstractOutboxEventSender<ITextMessage>
@@ -23,6 +25,18 @@ class OutboxEventTextMessageSender
     OutboxEventTextMessageSender(IOutboxEventRepository r)
     {
         super(new TextMessageToOutboxEventMapper(),r);
+    }
+
+    public
+    OutboxEventTextMessageSender(IOutboxEventRepository r,boolean auto,Duration timeToLive)
+    {
+        super(new TextMessageToOutboxEventMapper(timeToLive),r,auto);
+    }
+
+    public
+    OutboxEventTextMessageSender(IOutboxEventRepository r,Duration timeToLive)
+    {
+        super(new TextMessageToOutboxEventMapper(timeToLive),r);
     }
 
     @Override

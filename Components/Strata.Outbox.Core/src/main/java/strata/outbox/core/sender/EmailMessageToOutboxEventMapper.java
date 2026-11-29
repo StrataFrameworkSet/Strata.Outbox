@@ -12,6 +12,7 @@ import strata.server.core.notification.SerializableAttachment;
 import strata.server.core.notification.SerializableEmailMessage;
 
 import java.io.Serializable;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -20,8 +21,19 @@ class EmailMessageToOutboxEventMapper
     extends ObjectMapperBasedSourceToOutboxEventMapper
     implements ISourceToOutboxEventMapper<IEmailMessage>
 {
+    private final Duration timeToLive;
+
     public
-    EmailMessageToOutboxEventMapper() {}
+    EmailMessageToOutboxEventMapper()
+    {
+        this(null);
+    }
+
+    public
+    EmailMessageToOutboxEventMapper(Duration timeToLive)
+    {
+        this.timeToLive = timeToLive;
+    }
 
     @Override
     public OutboxEvent
@@ -48,7 +60,7 @@ class EmailMessageToOutboxEventMapper
 
         try
         {
-            return
+            OutboxEvent event =
                 new OutboxEvent()
                     .setSourceId(
                         UUID
@@ -63,6 +75,11 @@ class EmailMessageToOutboxEventMapper
                             .class
                             .getSimpleName())
                     .setEventPayload(getMapper().writeValueAsString(message));
+
+            if (timeToLive != null)
+                event.setExpires(event.getCreated().plus(timeToLive));
+
+            return event;
         }
         catch (Exception e)
         {

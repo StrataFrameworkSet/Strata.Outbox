@@ -8,6 +8,7 @@ import strata.outbox.core.repository.OutboxEvent;
 import strata.outbox.core.shared.MappingException;
 import strata.server.core.notification.*;
 
+import java.time.Duration;
 import java.util.UUID;
 
 public
@@ -15,8 +16,19 @@ class TextMessageToOutboxEventMapper
     extends ObjectMapperBasedSourceToOutboxEventMapper
     implements ISourceToOutboxEventMapper<ITextMessage>
 {
+    private final Duration timeToLive;
+
     public
-    TextMessageToOutboxEventMapper() {}
+    TextMessageToOutboxEventMapper()
+    {
+        this(null);
+    }
+
+    public
+    TextMessageToOutboxEventMapper(Duration timeToLive)
+    {
+        this.timeToLive = timeToLive;
+    }
 
     @Override
     public OutboxEvent
@@ -30,7 +42,7 @@ class TextMessageToOutboxEventMapper
 
         try
         {
-            return
+            OutboxEvent event =
                 new OutboxEvent()
                     .setSourceId(
                         UUID
@@ -45,6 +57,11 @@ class TextMessageToOutboxEventMapper
                             .class
                             .getSimpleName())
                     .setEventPayload(getMapper().writeValueAsString(message));
+
+            if (timeToLive != null)
+                event.setExpires(event.getCreated().plus(timeToLive));
+
+            return event;
         }
         catch (Exception e)
         {
