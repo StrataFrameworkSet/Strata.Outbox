@@ -10,6 +10,7 @@ import strata.server.core.unitofwork.IUnitOfWork;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public
@@ -19,6 +20,18 @@ class OutboxEventRepository
 {
     private static final String FIND_BY_STATUS_ORDERED =
         "select e from OutboxEvent e where e.status = :status order by e.created asc";
+    private static final String FIND_PENDING_INCLUDE =
+        "select e from OutboxEvent e " +
+        "where e.status = :status and e.eventType in (:types) " +
+        "order by e.created asc limit :limit";
+    private static final String FIND_PENDING_EXCLUDE =
+        "select e from OutboxEvent e " +
+        "where e.status = :status and e.eventType not in (:types) " +
+        "order by e.created asc limit :limit";
+    private static final String FIND_PENDING_ALL =
+        "select e from OutboxEvent e " +
+        "where e.status = :status " +
+        "order by e.created asc limit :limit";
 
     @Inject
     public
@@ -26,7 +39,10 @@ class OutboxEventRepository
     {
         super(OutboxEvent.class,"id",uow);
         getUnitOfWork()
-            .registerQuery("findByStatusOrdered",FIND_BY_STATUS_ORDERED);
+            .registerQuery("findByStatusOrdered",FIND_BY_STATUS_ORDERED)
+            .registerQuery("findPendingInclude",FIND_PENDING_INCLUDE)
+            .registerQuery("findPendingExclude",FIND_PENDING_EXCLUDE)
+            .registerQuery("findPendingAll",FIND_PENDING_ALL);
     }
 
     @Override
@@ -51,6 +67,34 @@ class OutboxEventRepository
                 .stream()
                 .limit(limit)
                 .toList();
+    }
+
+    @Override
+    public List<OutboxEvent>
+    findPending(Set<String> eventTypes,boolean include,int limit)
+    {
+        if (limit <= 0 || (include && eventTypes.isEmpty()))
+            return List.of();
+
+        if (eventTypes.isEmpty())
+            return
+                getUnitOfWork()
+                    .findManyByQuery(
+                        OutboxEvent.class,
+                        "findPendingAll",
+                        Map.of(
+                            "status",OutboxEventStatus.PENDING,
+                            "limit",limit));
+
+        return
+            getUnitOfWork()
+                .findManyByQuery(
+                    OutboxEvent.class,
+                    include ? "findPendingInclude" : "findPendingExclude",
+                    Map.of(
+                        "status",OutboxEventStatus.PENDING,
+                        "types",eventTypes,
+                        "limit",limit));
     }
 }
 

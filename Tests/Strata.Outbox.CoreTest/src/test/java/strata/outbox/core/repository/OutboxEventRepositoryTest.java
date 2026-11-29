@@ -20,6 +20,9 @@ import strata.server.core.notification.SerializableEmailMessage;
 import strata.server.spring.inject.RequestAttributeMap;
 import strata.server.spring.unitofwork.ISpringUnitOfWorkManager;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Set;
 import java.util.UUID;
 import java.util.List;
@@ -451,6 +454,164 @@ class OutboxEventRepositoryTest
                 .noneMatch(e -> e.getId().equals(savedRef.get().getId())));
     }
 
+    @Test
+    public void
+    testFindPendingIncludeAppliesTypesOrderAndLimit() throws Exception
+    {
+        String            typeA = "LaneTestA-" + UUID.randomUUID();
+        String            typeB = "LaneTestB-" + UUID.randomUUID();
+        List<OutboxEvent> saved = savePendingEvents(typeA,typeB);
+
+        try
+        {
+            List<OutboxEvent> actual =
+                transaction.execute(
+                    status -> target.findPending(Set.of(typeA),true,2));
+
+            assertNotNull(actual);
+            assertEquals(2,actual.size());
+            assertEquals(saved.get(0).getId(),actual.get(0).getId());
+            assertEquals(saved.get(1).getId(),actual.get(1).getId());
+
+            List<OutboxEvent> both =
+                transaction.execute(
+                    status -> target.findPending(Set.of(typeA,typeB),true,10));
+
+            assertNotNull(both);
+            assertEquals(
+                saved
+                    .stream()
+                    .filter(e -> e.getStatus() == OutboxEventStatus.PENDING)
+                    .map(OutboxEvent::getId)
+                    .toList(),
+                both
+                    .stream()
+                    .map(OutboxEvent::getId)
+                    .toList());
+        }
+        finally
+        {
+            deleteEvents(saved);
+        }
+    }
+
+    @Test
+    public void
+    testFindPendingExcludeAppliesTypesAndLimit() throws Exception
+    {
+        String            typeA = "LaneTestA-" + UUID.randomUUID();
+        String            typeB = "LaneTestB-" + UUID.randomUUID();
+        List<OutboxEvent> saved = savePendingEvents(typeA,typeB);
+
+        try
+        {
+            List<OutboxEvent> actual =
+                transaction.execute(
+                    status -> target.findPending(Set.of(typeA),false,2));
+
+            assertNotNull(actual);
+            assertEquals(2,actual.size());
+            assertTrue(
+                actual
+                    .stream()
+                    .allMatch(
+                        e ->
+                            e.getStatus() == OutboxEventStatus.PENDING &&
+                            !e.getEventType().equals(typeA)));
+
+            List<OutboxEvent> excludingNothing =
+                transaction.execute(
+                    status -> target.findPending(Set.of(),false,1));
+
+            assertNotNull(excludingNothing);
+            assertEquals(1,excludingNothing.size());
+        }
+        finally
+        {
+            deleteEvents(saved);
+        }
+    }
+
+    @Test
+    public void
+    testFindPendingIncludeNothingIsEmpty()
+    {
+        assertTrue(target.findPending(Set.of(),true,10).isEmpty());
+    }
+
+    @Test
+    public void
+    testExpiresIsPersisted() throws Exception
+    {
+        final AtomicReference<OutboxEvent> saved = new AtomicReference<>();
+        Instant expires = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MICROS);
+
+        transaction.executeWithoutResult(
+            status ->
+                saved.set(
+                    target.save(
+                        createEvent(IEmailMessage.class.getSimpleName())
+                            .setExpires(expires))));
+
+        try
+        {
+            OutboxEvent reloaded =
+                transaction.execute(
+                    status ->
+                        target
+                            .findById(saved.get().getId())
+                            .orElseThrow());
+
+            assertNotNull(reloaded);
+            assertEquals(expires,reloaded.getExpires());
+        }
+        finally
+        {
+            deleteEvents(List.of(saved.get()));
+        }
+    }
+
+    private List<OutboxEvent>
+    savePendingEvents(String typeA,String typeB)
+    {
+        Instant           base   = Instant.now().minusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+        List<OutboxEvent> result = new ArrayList<>();
+
+        transaction.executeWithoutResult(
+            status ->
+            {
+                result.add(target.save(createEvent(typeA).setCreated(base.plusMillis(1))));
+                result.add(target.save(createEvent(typeA).setCreated(base.plusMillis(2))));
+                result.add(target.save(createEvent(typeB).setCreated(base.plusMillis(3))));
+                result.add(target.save(createEvent(typeA).setCreated(base.plusMillis(4))));
+                result.add(target.save(createEvent(typeB).setCreated(base.plusMillis(5))));
+                result.add(
+                    target.save(
+                        createEvent(typeA)
+                            .setCreated(base)
+                            .setStatus(OutboxEventStatus.WORKING)));
+            });
+
+        return result;
+    }
+
+    private OutboxEvent
+    createEvent(String eventType)
+    {
+        return
+            new OutboxEvent()
+                .setSourceId(UUID.randomUUID().toString())
+                .setSourceType(eventType)
+                .setEventType(eventType)
+                .setEventPayload("{}");
+    }
+
+    private void
+    deleteEvents(List<OutboxEvent> events)
+    {
+        transaction.executeWithoutResult(
+            status -> events.forEach(target::delete));
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////
